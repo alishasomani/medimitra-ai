@@ -12,6 +12,10 @@ const content = {
     upload: "Choose a prescription photo or PDF",
     button: "Review my information",
     note: "For information only. Always consult your doctor.",
+    empty: "Please enter symptoms or select a prescription first.",
+    result:
+      "Demo successful! Your information was received locally. Medicine identification and medical analysis are coming soon.",
+    tag: "YOUR PERSONAL HEALTH COMPANION",
   },
   gu: {
     title: "તમારું સ્વાસ્થ્ય, વધુ સારી રીતે સમજો.",
@@ -22,16 +26,24 @@ const content = {
     upload: "પ્રિસ્ક્રિપ્શનનો ફોટો અથવા PDF પસંદ કરો",
     button: "મારી માહિતી તપાસો",
     note: "માત્ર માહિતી માટે. હંમેશાં ડૉક્ટરની સલાહ લો.",
+    empty: "કૃપા કરીને લક્ષણો લખો અથવા પ્રિસ્ક્રિપ્શન પસંદ કરો.",
+    result:
+      "ડેમો સફળ! તમારી માહિતી ફક્ત આ પેજ પર તપાસવામાં આવી છે. દવાઓની ઓળખ અને વિશ્લેષણ ટૂંક સમયમાં ઉપલબ્ધ થશે.",
+    tag: "તમારો સ્વાસ્થ્ય માહિતી સાથી",
   },
   hi: {
     title: "अपने स्वास्थ्य को बेहतर समझें।",
-    subtitle: "मेडीमित्र AI — दवाओं की जानकारी के लिए आपका साथी.",
+    subtitle: "मेडीमित्र AI — दवाओं की जानकारी के लिए आपका साथी।",
     symptoms: "आपको कौन से लक्षण महसूस हो रहे हैं?",
     hint: "बताएँ कि आप कैसा महसूस कर रहे हैं...",
     prescription: "आपका प्रिस्क्रिप्शन",
     upload: "प्रिस्क्रिप्शन की फोटो या PDF चुनें",
     button: "मेरी जानकारी देखें",
     note: "केवल जानकारी के लिए। हमेशा डॉक्टर से सलाह लें।",
+    empty: "कृपया लक्षण लिखें या प्रिस्क्रिप्शन चुनें।",
+    result:
+      "डेमो सफल! आपकी जानकारी केवल इस पेज पर जाँची गई है। दवाओं की पहचान और विश्लेषण जल्द उपलब्ध होंगे।",
+    tag: "आपका स्वास्थ्य जानकारी साथी",
   },
 };
 
@@ -46,72 +58,93 @@ export default function App() {
 
   const t = content[lang];
 
-  
-async function handleSubmit() {
-  if (!symptoms.trim() && !file) {
-    setMessage("Please enter symptoms or select a prescription first.");
-    return;
-  }
-
-  setLoading(true);
-  setMessage("");
-
-  try {
-    if (symptoms.trim()) {
-      const response = await fetch(
-        "http://127.0.0.1:8000/api/symptoms",
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            symptoms,
-            language: lang,
-          }),
-        }
-      );
-
-      if (!response.ok) {
-        throw new Error("Symptoms request failed.");
-      }
-
-      const data = await response.json();
-      setMessage(data.message);
+  function handleSubmit() {
+    if (!symptoms.trim() && !file) {
+      setMessage(t.empty);
+      return;
     }
 
-    if (file) {
-      const formData = new FormData();
-      formData.append("file", file);
-
-      const response = await fetch(
-        "http://127.0.0.1:8000/api/prescription",
-        {
-          method: "POST",
-          body: formData,
-        }
-      );
-
-      if (!response.ok) {
-        const errorData = await response.json();
-        throw new Error(errorData.detail || "File upload failed.");
-      }
-
-      const data = await response.json();
-
-      setMessage((previous) =>
-        previous
-          ? `${previous} ${data.message}`
-          : data.message
-      );
-    }
-  } catch (error) {
-    setMessage(
-      error instanceof Error
-        ? error.message
-        : "Something went wrong."
-    );
-  } finally {
+    setLoading(true);
+    setMessage(t.result);
     setLoading(false);
   }
+
+  return (
+    <main className="app">
+      <nav className="navbar">
+        <div className="logo">
+          <span>✚</span> MediMitra AI
+        </div>
+
+        <select
+          aria-label="Choose language"
+          value={lang}
+          onChange={(e) => {
+            setLang(e.target.value as Language);
+            setMessage("");
+          }}
+        >
+          <option value="en">English</option>
+          <option value="gu">ગુજરાતી</option>
+          <option value="hi">हिंदी</option>
+        </select>
+      </nav>
+
+      <section className="hero">
+        <span className="tag">{t.tag}</span>
+        <h1>{t.title}</h1>
+        <p>{t.subtitle}</p>
+        <div className="hero-symbol">✚</div>
+      </section>
+
+      <section className="form-card">
+        <h2>{t.symptoms}</h2>
+
+        <textarea
+          value={symptoms}
+          onChange={(e) => {
+            setSymptoms(e.target.value);
+            setMessage("");
+          }}
+          placeholder={t.hint}
+          rows={4}
+        />
+
+        <h2>{t.prescription}</h2>
+
+        <label className="upload">
+          <span className="upload-icon">↑</span>
+          <span>{file ? file.name : t.upload}</span>
+          <input
+            type="file"
+            accept="image/jpeg,image/png,application/pdf"
+            onChange={(e) => {
+              setFile(e.target.files?.[0] ?? null);
+              setMessage("");
+            }}
+          />
+        </label>
+
+        <button
+          className="main-button"
+          onClick={handleSubmit}
+          disabled={loading}
+        >
+          {loading ? "Processing..." : `${t.button} →`}
+        </button>
+
+        {message && (
+          <div className="result" role="status">
+            {message}
+          </div>
+        )}
+
+        <p className="disclaimer">ⓘ {t.note}</p>
+      </section>
+
+      <footer>
+        MediMitra AI · Care through understanding
+      </footer>
+    </main>
+  );
 }
