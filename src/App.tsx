@@ -58,6 +58,64 @@ export default function App() {
 
   const t = content[lang];
 
+  const [medicineQuery, setMedicineQuery] = useState("");
+  const [medicineResults, setMedicineResults] = useState<string[]>([]);
+  const [medicineLoading, setMedicineLoading] = useState(false);
+  const [medicineError, setMedicineError] = useState("");
+
+  async function searchMedicine() {
+    const query = medicineQuery.trim();
+
+    if (!query) {
+      setMedicineError("Please enter a medicine name.");
+      setMedicineResults([]);
+      return;
+    }
+
+    setMedicineLoading(true);
+    setMedicineError("");
+    setMedicineResults([]);
+
+    try {
+      const response = await fetch(
+        `https://rxnav.nlm.nih.gov/REST/drugs.json?name=${encodeURIComponent(query)}`
+      );
+
+      if (!response.ok) {
+        throw new Error("Search failed");
+      }
+
+      const data = await response.json();
+      const groups = data.drugGroup?.conceptGroup ?? [];
+
+      const names: string[] = groups.flatMap(
+        (group: { conceptProperties?: { name?: string }[] }) =>
+          (group.conceptProperties ?? []).map(
+            (item) => item.name ?? ""
+          )
+      );
+
+      // Keep combination medicines such as Ultracet.
+      const uniqueNames = Array.from(new Set(names.filter(Boolean)))
+        .filter((name) => !name.startsWith("{") && !name.includes(" Pack"))
+        .slice(0, 10);
+
+      setMedicineResults(uniqueNames);
+
+      if (uniqueNames.length === 0) {
+        setMedicineError(
+          "No matching medicines found. Try another name."
+        );
+      }
+    } catch {
+      setMedicineError(
+        "Could not connect to the medicine database. Try again."
+      );
+    } finally {
+      setMedicineLoading(false);
+    }
+  }
+
   function handleSubmit() {
     if (!symptoms.trim() && !file) {
       setMessage(t.empty);
@@ -98,6 +156,42 @@ export default function App() {
       </section>
 
       <section className="form-card">
+        <div className="medicine-search">
+          <h2>💊 Search Medicine</h2>
+          <p>Find medicine names from the RxNorm database.</p>
+
+          <div className="medicine-search-row">
+            <input
+              type="text"
+              value={medicineQuery}
+              onChange={(e) => setMedicineQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") searchMedicine();
+              }}
+              placeholder="Enter medicine name..."
+            />
+
+            <button
+              onClick={searchMedicine}
+              disabled={medicineLoading}
+            >
+              {medicineLoading ? "Searching..." : "Search"}
+            </button>
+          </div>
+
+          {medicineError && (
+            <p role="status">{medicineError}</p>
+          )}
+
+          {medicineResults.length > 0 && (
+            <ul>
+              {medicineResults.map((name, index) => (
+                <li key={`${name}-${index}`}>{name}</li>
+              ))}
+            </ul>
+          )}
+        </div>
+
         <h2>{t.symptoms}</h2>
 
         <textarea
@@ -115,6 +209,7 @@ export default function App() {
         <label className="upload">
           <span className="upload-icon">↑</span>
           <span>{file ? file.name : t.upload}</span>
+
           <input
             type="file"
             accept="image/jpeg,image/png,application/pdf"
