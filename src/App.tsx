@@ -13,8 +13,6 @@ const content = {
     button: "Review my information",
     note: "For information only. Always consult your doctor.",
     empty: "Please enter symptoms or select a prescription first.",
-    result:
-      "Demo successful! Your information was received locally. Medicine identification and medical analysis are coming soon.",
     tag: "YOUR PERSONAL HEALTH COMPANION",
   },
   gu: {
@@ -27,8 +25,6 @@ const content = {
     button: "મારી માહિતી તપાસો",
     note: "માત્ર માહિતી માટે. હંમેશાં ડૉક્ટરની સલાહ લો.",
     empty: "કૃપા કરીને લક્ષણો લખો અથવા પ્રિસ્ક્રિપ્શન પસંદ કરો.",
-    result:
-      "ડેમો સફળ! તમારી માહિતી ફક્ત આ પેજ પર તપાસવામાં આવી છે. દવાઓની ઓળખ અને વિશ્લેષણ ટૂંક સમયમાં ઉપલબ્ધ થશે.",
     tag: "તમારો સ્વાસ્થ્ય માહિતી સાથી",
   },
   hi: {
@@ -41,13 +37,66 @@ const content = {
     button: "मेरी जानकारी देखें",
     note: "केवल जानकारी के लिए। हमेशा डॉक्टर से सलाह लें।",
     empty: "कृपया लक्षण लिखें या प्रिस्क्रिप्शन चुनें।",
-    result:
-      "डेमो सफल! आपकी जानकारी केवल इस पेज पर जाँची गई है। दवाओं की पहचान और विश्लेषण जल्द उपलब्ध होंगे।",
     tag: "आपका स्वास्थ्य जानकारी साथी",
   },
 };
 
 type Language = keyof typeof content;
+
+type MedicineDetail = {
+  name: string;
+  matchedIngredient?: string;
+  description: string;
+  uses: string[];
+  warnings: string[];
+  sideEffects: string[];
+  dosageInformation: string[];
+  brandNames: string[];
+  genericNames: string[];
+  manufacturer: string[];
+  sources: { name: string; url: string }[];
+  notice: string;
+};
+
+type RxCandidate = {
+  name?: string;
+  score?: string | number;
+  rxcui?: string;
+  tty?: string;
+};
+
+type MedicineApiResponse = {
+  matched_ingredient?: string;
+  medicine_names?: string[];
+  uses?: unknown;
+  warnings?: unknown;
+  side_effects?: unknown;
+  dosage_information?: unknown;
+  brand_names?: unknown;
+  generic_names?: unknown;
+  manufacturer?: unknown;
+  sources?: { name: string; url: string }[];
+  notice?: string;
+};
+
+function toTextArray(value: unknown): string[] {
+  if (Array.isArray(value)) {
+    return value
+      .filter((item) => item != null)
+      .map(String)
+      .filter((item) => item.trim().length > 0);
+  }
+
+  if (typeof value === "string" && value.trim()) {
+    return [value.trim()];
+  }
+
+  return [];
+}
+
+const API_BASE = (
+  import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000"
+).replace(/\/$/, "");
 
 export default function App() {
   const [lang, setLang] = useState<Language>("en");
@@ -56,12 +105,14 @@ export default function App() {
   const [message, setMessage] = useState("");
   const [loading, setLoading] = useState(false);
 
-  const t = content[lang];
-
   const [medicineQuery, setMedicineQuery] = useState("");
   const [medicineResults, setMedicineResults] = useState<string[]>([]);
   const [medicineLoading, setMedicineLoading] = useState(false);
   const [medicineError, setMedicineError] = useState("");
+  const [selectedMedicine, setSelectedMedicine] =
+    useState<MedicineDetail | null>(null);
+
+  const t = content[lang];
 
   async function searchMedicine() {
     const query = medicineQuery.trim();
@@ -69,62 +120,210 @@ export default function App() {
     if (!query) {
       setMedicineError("Please enter a medicine name.");
       setMedicineResults([]);
+      setSelectedMedicine(null);
       return;
     }
 
     setMedicineLoading(true);
     setMedicineError("");
     setMedicineResults([]);
+    setSelectedMedicine(null);
 
     try {
-      const response = await fetch(
-        `https://rxnav.nlm.nih.gov/REST/drugs.json?name=${encodeURIComponent(query)}`
-      );
+      const url =
+        "https://rxnav.nlm.nih.gov/REST/approximateTerm.json" +
+        `?term=${encodeURIComponent(query)}&maxEntries=30`;
 
-      if (!response.ok) {
-        throw new Error("Search failed");
-      }
+      const response = await fetch(url);
+      if (!response.ok) throw new Error("Medicine search failed.");
 
       const data = await response.json();
-      const groups = data.drugGroup?.conceptGroup ?? [];
+      const candidates: RxCandidate[] =
+        data.approximateGroup?.candidate ?? [];
 
-      const names: string[] = groups.flatMap(
-        (group: { conceptProperties?: { name?: string }[] }) =>
-          (group.conceptProperties ?? []).map(
-            (item) => item.name ?? ""
-          )
+      const ranked = candidates
+        .filter(
+          (item) => typeof item.name === "string" && item.name.trim()
+        )
+        .map((item) => {
+          const name = item.name!.trim();
+
+          return {
+            name,
+            score: Number(item.score ?? 0),
+            exactMatch: name.toLowerCase() === query.toLowerCase(),
+            ingredientConcept: item.tty === "IN" || item.tty === "PIN",
+            combination:
+              name.includes("/") ||
+              /\d/.test(name) ||
+              /\[[^\]]+\]/.test(name),
+          };
+        })
+        .sort((a, b) => {
+          if (a.exactMatch !== b.exactMatch)
+            return Number(b.exactMatch) - Number(a.exactMatch);
+
+          if (a.ingredientConcept !== b.ingredientConcept)
+            return Number(b.ingredientConcept) - Number(a.ingredientConcept);
+
+          if (a.combination !== b.combination)
+            return Number(a.combination) - Number(b.combination);
+
+          return b.score - a.score;
+        });
+
+      const names = [...new Set(ranked.map((item) => item.name))].slice(
+        0,
+        10
       );
 
-      // Keep combination medicines such as Ultracet.
-      const uniqueNames = Array.from(new Set(names.filter(Boolean)))
-        .filter((name) => !name.startsWith("{") && !name.includes(" Pack"))
-        .slice(0, 10);
+      setMedicineResults(names);
 
-      setMedicineResults(uniqueNames);
-
-      if (uniqueNames.length === 0) {
-        setMedicineError(
-          "No matching medicines found. Try another name."
-        );
+      if (!names.length) {
+        setMedicineError("No matching medicines found. Try a generic name.");
       }
     } catch {
-      setMedicineError(
-        "Could not connect to the medicine database. Try again."
-      );
+      setMedicineError("Could not connect to the medicine database.");
     } finally {
       setMedicineLoading(false);
     }
   }
 
-  function handleSubmit() {
+  async function openMedicineDetails(name: string) {
+    setMedicineError("");
+
+    setSelectedMedicine({
+      name,
+      description: "Loading medicine information...",
+      uses: [],
+      warnings: [],
+      sideEffects: [],
+      dosageInformation: [],
+      brandNames: [],
+      genericNames: [],
+      manufacturer: [],
+      sources: [],
+      notice: "",
+    });
+
+    try {
+      const response = await fetch(
+        `${API_BASE}/api/medicine-details?name=${encodeURIComponent(name)}`
+      );
+
+      if (!response.ok) throw new Error("Medicine details unavailable.");
+
+      const data: MedicineApiResponse = await response.json();
+      const medicineNames = toTextArray(data.medicine_names);
+
+      const hasDetails = [
+        data.uses,
+        data.warnings,
+        data.side_effects,
+        data.dosage_information,
+      ].some((value) => toTextArray(value).length > 0);
+
+      setSelectedMedicine({
+        name,
+        matchedIngredient: data.matched_ingredient || "",
+        description: medicineNames.join(", ") || "No additional description returned.",
+        uses: toTextArray(data.uses),
+        warnings: toTextArray(data.warnings),
+        sideEffects: toTextArray(data.side_effects),
+        dosageInformation: toTextArray(data.dosage_information),
+        brandNames: toTextArray(data.brand_names),
+        genericNames: toTextArray(data.generic_names),
+        manufacturer: toTextArray(data.manufacturer),
+        sources: Array.isArray(data.sources) ? data.sources : [],
+        notice:
+          data.notice || "Information may be incomplete. Consult a healthcare professional.",
+      });
+
+      if (!hasDetails) {
+        setMedicineError("No verified clinical details were returned for this medicine.");
+      }
+    } catch {
+      setSelectedMedicine({
+        name,
+        description: "Could not load details. Check that the backend is running.",
+        uses: [],
+        warnings: [],
+        sideEffects: [],
+        dosageInformation: [],
+        brandNames: [],
+        genericNames: [],
+        manufacturer: [],
+        sources: [],
+        notice: "Do not use unavailable information to make treatment decisions.",
+      });
+    }
+  }
+
+  async function handleSubmit() {
     if (!symptoms.trim() && !file) {
       setMessage(t.empty);
       return;
     }
 
+    if (!file) {
+      setMessage(
+        "Symptom analysis is not connected yet. Please upload a text-based PDF to test prescription reading."
+      );
+      return;
+    }
+
+    if (!file.name.toLowerCase().endsWith(".pdf")) {
+      setMessage(
+        "Image prescription OCR is not enabled yet. Please upload a PDF containing selectable text."
+      );
+      return;
+    }
+
     setLoading(true);
-    setMessage(t.result);
-    setLoading(false);
+    setMessage("Reading your PDF...");
+
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+
+      const response = await fetch(`${API_BASE}/api/read-prescription`, {
+        method: "POST",
+        body: formData,
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.detail || "Could not read this PDF.");
+      }
+
+      if (data.success && data.text) {
+        setMessage(
+          `PDF text extracted successfully.\n\n${data.text}\n\nImportant: Please verify medicine names and instructions with your pharmacist or doctor. This is text extraction, not medical advice.`
+        );
+
+        const medicineMatch = data.text.match(
+          /\b(paracetamol|acetaminophen|ibuprofen|aspirin|amoxicillin|azithromycin|cetirizine|metformin|pantoprazole|omeprazole)\b/i
+        );
+
+        if (medicineMatch) {
+          void openMedicineDetails(medicineMatch[0]);
+        }
+      } else {
+        setMessage(
+          data.message ||
+            "No selectable text was found. Scanned PDFs need OCR support."
+        );
+      }
+    } catch (error) {
+      setMessage(
+        error instanceof Error
+          ? `${error.message}\n\nCheck that the MediMitra backend is running.`
+          : "Could not connect to the MediMitra backend."
+      );
+    } finally {
+      setLoading(false);
+    }
   }
 
   return (
@@ -158,21 +357,21 @@ export default function App() {
       <section className="form-card">
         <div className="medicine-search">
           <h2>💊 Search Medicine</h2>
-          <p>Find medicine names from the RxNorm database.</p>
+          <p>Search medicine names in the RxNorm database.</p>
 
           <div className="medicine-search-row">
             <input
-              type="text"
               value={medicineQuery}
               onChange={(e) => setMedicineQuery(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter") searchMedicine();
+                if (e.key === "Enter") void searchMedicine();
               }}
               placeholder="Enter medicine name..."
+              aria-label="Medicine name"
             />
-
             <button
-              onClick={searchMedicine}
+              type="button"
+              onClick={() => void searchMedicine()}
               disabled={medicineLoading}
             >
               {medicineLoading ? "Searching..." : "Search"}
@@ -180,20 +379,87 @@ export default function App() {
           </div>
 
           {medicineError && (
-            <p role="status">{medicineError}</p>
+            <p role="status" className="medicine-error">{medicineError}</p>
           )}
 
           {medicineResults.length > 0 && (
-            <ul>
-              {medicineResults.map((name, index) => (
-                <li key={`${name}-${index}`}>{name}</li>
+            <div>
+              <h3>Search results</h3>
+              <ul>
+                {medicineResults.map((name) => (
+                  <li key={name}>
+                    <button
+                      type="button"
+                      className="medicine-result-button"
+                      onClick={() => void openMedicineDetails(name)}
+                    >
+                      {name} <span>→</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {selectedMedicine && (
+            <section className="medicine-details" aria-live="polite">
+              <h3>💊 Medicine Details</h3>
+              <h4>{selectedMedicine.name}</h4>
+
+              {selectedMedicine.matchedIngredient && (
+                <p><strong>Matched ingredient:</strong> {selectedMedicine.matchedIngredient}</p>
+              )}
+
+              <p><strong>Database information:</strong> {selectedMedicine.description}</p>
+
+              {([
+                ["Uses", selectedMedicine.uses],
+                ["Warnings", selectedMedicine.warnings],
+                ["Side effects", selectedMedicine.sideEffects],
+                ["Dosage information", selectedMedicine.dosageInformation],
+              ] as [string, string[]][]).map(([heading, items]) => (
+                <div key={heading}>
+                  <h4>{heading}</h4>
+                  {items.length
+                    ? items.map((item, i) => <p key={i}>{item}</p>)
+                    : <p>No information returned by the connected source. This does not mean there are no risks.</p>}
+                </div>
               ))}
-            </ul>
+
+              {selectedMedicine.brandNames.length > 0 && (
+                <p><strong>Brand names:</strong> {selectedMedicine.brandNames.join(", ")}</p>
+              )}
+              {selectedMedicine.genericNames.length > 0 && (
+                <p><strong>Generic names:</strong> {selectedMedicine.genericNames.join(", ")}</p>
+              )}
+              {selectedMedicine.manufacturer.length > 0 && (
+                <p><strong>Manufacturer:</strong> {selectedMedicine.manufacturer.join(", ")}</p>
+              )}
+
+              {selectedMedicine.sources.length > 0 && (
+                <>
+                  <h4>Sources</h4>
+                  <ul>
+                    {selectedMedicine.sources.map((source) => (
+                      <li key={source.url}>
+                        <a href={source.url} target="_blank" rel="noreferrer">
+                          {source.name}
+                        </a>
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )}
+
+              <p className="disclaimer">{selectedMedicine.notice}</p>
+              <button type="button" onClick={() => setSelectedMedicine(null)}>
+                Close details
+              </button>
+            </section>
           )}
         </div>
 
         <h2>{t.symptoms}</h2>
-
         <textarea
           value={symptoms}
           onChange={(e) => {
@@ -205,11 +471,9 @@ export default function App() {
         />
 
         <h2>{t.prescription}</h2>
-
         <label className="upload">
           <span className="upload-icon">↑</span>
           <span>{file ? file.name : t.upload}</span>
-
           <input
             type="file"
             accept="image/jpeg,image/png,application/pdf"
@@ -222,14 +486,18 @@ export default function App() {
 
         <button
           className="main-button"
-          onClick={handleSubmit}
+          onClick={() => void handleSubmit()}
           disabled={loading}
         >
           {loading ? "Processing..." : `${t.button} →`}
         </button>
 
         {message && (
-          <div className="result" role="status">
+          <div
+            className="result"
+            role="status"
+            style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}
+          >
             {message}
           </div>
         )}
@@ -237,9 +505,7 @@ export default function App() {
         <p className="disclaimer">ⓘ {t.note}</p>
       </section>
 
-      <footer>
-        MediMitra AI · Care through understanding
-      </footer>
+      <footer>MediMitra AI · Care through understanding</footer>
     </main>
   );
 }

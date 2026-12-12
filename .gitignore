@@ -22,3 +22,13 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Python backend
+backend/.venv/
+backend/__pycache__/
+*.pyc
+
+# Local test files
+*.pdf
+*.rtf
+src/App.backup.tsx
