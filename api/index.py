@@ -1,4 +1,4 @@
-
+```python
 from fastapi import FastAPI, UploadFile, File, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from urllib.request import Request, urlopen
@@ -30,6 +30,7 @@ def medicine_details(name: str):
         "calpol": "acetaminophen",
         "tylenol": "acetaminophen",
     }
+
     search_name = aliases.get(name.lower(), name).lower()
 
     queries = [
@@ -73,6 +74,7 @@ def medicine_details(name: str):
                 return {
                     "error": "Medicine database temporarily unavailable."
                 }
+
         except (
             URLError,
             TimeoutError,
@@ -92,27 +94,27 @@ def medicine_details(name: str):
 
 @app.post("/api/read-prescription")
 async def read_prescription(file: UploadFile = File(...)):
-    if not file.filename or not file.filename.lower().endswith(".pdf"):
-        raise HTTPException(
-            status_code=400,
-            detail="Please upload a PDF file.",
-        )
-
-    content = await file.read()
-
-    if len(content) > 10 * 1024 * 1024:
-        raise HTTPException(
-            status_code=413,
-            detail="PDF must be smaller than 10 MB.",
-        )
-
-    if not content.startswith(b"%PDF-"):
-        raise HTTPException(
-            status_code=400,
-            detail="The uploaded file is not a valid PDF.",
-        )
-
     try:
+        if not file.filename or not file.filename.lower().endswith(".pdf"):
+            raise HTTPException(
+                status_code=400,
+                detail="Please upload a PDF file.",
+            )
+
+        content = await file.read()
+
+        if len(content) > 10 * 1024 * 1024:
+            raise HTTPException(
+                status_code=413,
+                detail="PDF must be smaller than 10 MB.",
+            )
+
+        if not content.startswith(b"%PDF-"):
+            raise HTTPException(
+                status_code=400,
+                detail="The uploaded file is not a valid PDF.",
+            )
+
         import pypdf
 
         reader = pypdf.PdfReader(io.BytesIO(content))
@@ -148,10 +150,13 @@ async def read_prescription(file: UploadFile = File(...)):
 
     except HTTPException:
         raise
-    except Exception:
+
+    except Exception as e:
         raise HTTPException(
-            status_code=400,
-            detail="Could not read this PDF. Please try another PDF.",
+            status_code=500,
+            detail=f"PDF error: {type(e).__name__}: {e}",
         )
+
     finally:
         await file.close()
+```
