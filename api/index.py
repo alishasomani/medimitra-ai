@@ -3,7 +3,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from urllib.request import Request, urlopen
 from urllib.parse import quote
-from urllib.error import URLError, HTTPError
+from urllib.error import HTTPError, URLError
 import json
 
 app = FastAPI(title="MediMitra AI API")
@@ -15,54 +15,61 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-
 @app.get("/")
 @app.get("/api")
 def home():
     return {"message": "MediMitra AI API is running"}
 
-
 @app.get("/api/medicine-details")
 def medicine_details(name: str):
-    url = (
-        "https://api.fda.gov/drug/label.json"
-        "?search=openfda.generic_name:"
-        + quote('"' + name + '"')
-        + "&limit=1"
-    )
+    aliases = {
+        "paracetamol": "acetaminophen",
+        "calpol": "acetaminophen",
+        "tylenol": "acetaminophen",
+    }
+    search_name = aliases.get(name.lower(), name).lower()
 
-    try:
-        req = Request(url, headers={"User-Agent": "MediMitraAI/1.0"})
-        with urlopen(req, timeout=12) as response:
-            data = json.loads(response.read().decode("utf-8"))
+    queries = [
+        f'openfda.generic_name:"{search_name}"',
+        f'openfda.brand_name:"{search_name}"',
+    ]
 
-        item = data["results"][0]
-        return {
-            "medicine": name,
-            "ingredient": item.get("openfda", {}).get(
-                "generic_name", [name]
-            )[0],
-            "uses": item.get("indications_and_usage", []),
-            "warnings": item.get("warnings", item.get(
-                "boxed_warning", []
-            )),
-            "side_effects": item.get("adverse_reactions", []),
-            "dosage": item.get("dosage_and_administration", []),
-            "disclaimer": (
-                "Information only; not a substitute for medical advice."
-            ),
-        }
+    for query in queries:
+        url = (
+            "https://api.fda.gov/drug/label.json?search="
+            + quote(query)
+            + "&limit=1"
+        )
+        try:
+            req = Request(
+                url,
+                headers={"User-Agent": "MediMitraAI/1.0"}
+            )
+            with urlopen(req, timeout=15) as response:
+                data = json.loads(response.read().decode("utf-8"))
 
-    except HTTPError as e:
-        if e.code == 404:
+            item = data["results"][0]
+            fda = item.get("openfda", {})
+
             return {
                 "medicine": name,
-                "message": "No matching medicine information found."
+                "ingredient": fda.get("generic_name", [name])[0],
+                "uses": item.get("indications_and_usage", []),
+                "warnings": item.get("warnings", []),
+                "side_effects": item.get("adverse_reactions", []),
+                "dosage": item.get("dosage_and_administration", []),
+                "disclaimer": (
+                    "Information only. Consult a healthcare professional."
+                ),
             }
-        return {"error": "Medicine database temporarily unavailable."}
 
-    except (URLError, TimeoutError, ValueError, KeyError, IndexError):
-        return {
-            "error": "Could not retrieve medicine details. Try again."
-        }
+        except HTTPError as e:
+            if e.code != 404:
+                return {"error": "Medicine database temporarily unavailable."}
+        except (URLError, TimeoutError, ValueError, KeyError, IndexError):
+            return {"error": "Could not connect to the medicine database."}
 
+    return {
+        "medicine": name,
+        "message": "No matching medicine information found."
+    }
