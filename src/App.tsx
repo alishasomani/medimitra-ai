@@ -45,7 +45,7 @@ type Language = keyof typeof content;
 
 type MedicineDetail = {
   name: string;
-  matchedIngredient?: string;
+  matchedIngredient: string;
   description: string;
   uses: string[];
   warnings: string[];
@@ -58,25 +58,31 @@ type MedicineDetail = {
   notice: string;
 };
 
-type RxCandidate = {
-  name?: string;
-  score?: string | number;
-  rxcui?: string;
-  tty?: string;
-};
-
 type MedicineApiResponse = {
+  medicine?: string;
+  ingredient?: string;
   matched_ingredient?: string;
-  medicine_names?: string[];
+  medicine_names?: unknown;
+  message?: string;
+  error?: string;
   uses?: unknown;
   warnings?: unknown;
   side_effects?: unknown;
+  dosage?: unknown;
   dosage_information?: unknown;
   brand_names?: unknown;
   generic_names?: unknown;
   manufacturer?: unknown;
   sources?: { name: string; url: string }[];
+  disclaimer?: string;
   notice?: string;
+};
+
+type RxCandidate = {
+  name?: string;
+  score?: string | number;
+  rxcui?: string;
+  tty?: string;
 };
 
 function toTextArray(value: unknown): string[] {
@@ -94,8 +100,9 @@ function toTextArray(value: unknown): string[] {
   return [];
 }
 
+// An empty base URL makes requests use the deployed website's own domain.
 const API_BASE = (
-  import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000"
+  import.meta.env.VITE_API_BASE_URL || ""
 ).replace(/\/$/, "");
 
 export default function App() {
@@ -135,9 +142,13 @@ export default function App() {
         `?term=${encodeURIComponent(query)}&maxEntries=30`;
 
       const response = await fetch(url);
-      if (!response.ok) throw new Error("Medicine search failed.");
+
+      if (!response.ok) {
+        throw new Error("Medicine search failed.");
+      }
 
       const data = await response.json();
+
       const candidates: RxCandidate[] =
         data.approximateGroup?.candidate ?? [];
 
@@ -160,30 +171,36 @@ export default function App() {
           };
         })
         .sort((a, b) => {
-          if (a.exactMatch !== b.exactMatch)
+          if (a.exactMatch !== b.exactMatch) {
             return Number(b.exactMatch) - Number(a.exactMatch);
+          }
 
-          if (a.ingredientConcept !== b.ingredientConcept)
+          if (a.ingredientConcept !== b.ingredientConcept) {
             return Number(b.ingredientConcept) - Number(a.ingredientConcept);
+          }
 
-          if (a.combination !== b.combination)
+          if (a.combination !== b.combination) {
             return Number(a.combination) - Number(b.combination);
+          }
 
           return b.score - a.score;
         });
 
-      const names = [...new Set(ranked.map((item) => item.name))].slice(
-        0,
-        10
-      );
+      const names = [
+        ...new Set(ranked.map((item) => item.name)),
+      ].slice(0, 10);
 
       setMedicineResults(names);
 
       if (!names.length) {
-        setMedicineError("No matching medicines found. Try a generic name.");
+        setMedicineError(
+          "No matching medicines found. Try a generic name."
+        );
       }
     } catch {
-      setMedicineError("Could not connect to the medicine database.");
+      setMedicineError(
+        "Could not connect to the medicine search database."
+      );
     } finally {
       setMedicineLoading(false);
     }
@@ -194,6 +211,7 @@ export default function App() {
 
     setSelectedMedicine({
       name,
+      matchedIngredient: "",
       description: "Loading medicine information...",
       uses: [],
       warnings: [],
@@ -211,41 +229,68 @@ export default function App() {
         `${API_BASE}/api/medicine-details?name=${encodeURIComponent(name)}`
       );
 
-      if (!response.ok) throw new Error("Medicine details unavailable.");
+      if (!response.ok) {
+        throw new Error("Medicine details unavailable.");
+      }
 
       const data: MedicineApiResponse = await response.json();
+
+      if (data.error) {
+        throw new Error(data.error);
+      }
+
+      const uses = toTextArray(data.uses);
+      const warnings = toTextArray(data.warnings);
+      const sideEffects = toTextArray(data.side_effects);
+      const dosage = toTextArray(
+        data.dosage_information ?? data.dosage
+      );
+
       const medicineNames = toTextArray(data.medicine_names);
 
-      const hasDetails = [
-        data.uses,
-        data.warnings,
-        data.side_effects,
-        data.dosage_information,
-      ].some((value) => toTextArray(value).length > 0);
+      const hasDetails =
+        uses.length > 0 ||
+        warnings.length > 0 ||
+        sideEffects.length > 0 ||
+        dosage.length > 0;
 
       setSelectedMedicine({
         name,
-        matchedIngredient: data.matched_ingredient || "",
-        description: medicineNames.join(", ") || "No additional description returned.",
-        uses: toTextArray(data.uses),
-        warnings: toTextArray(data.warnings),
-        sideEffects: toTextArray(data.side_effects),
-        dosageInformation: toTextArray(data.dosage_information),
+        matchedIngredient:
+          data.matched_ingredient || data.ingredient || "",
+        description:
+          medicineNames.join(", ") ||
+          data.message ||
+          data.ingredient ||
+          "Medicine information retrieved.",
+        uses,
+        warnings,
+        sideEffects,
+        dosageInformation: dosage,
         brandNames: toTextArray(data.brand_names),
         genericNames: toTextArray(data.generic_names),
         manufacturer: toTextArray(data.manufacturer),
         sources: Array.isArray(data.sources) ? data.sources : [],
         notice:
-          data.notice || "Information may be incomplete. Consult a healthcare professional.",
+          data.notice ||
+          data.disclaimer ||
+          "Information may be incomplete. Consult a healthcare professional.",
       });
 
       if (!hasDetails) {
-        setMedicineError("No verified clinical details were returned for this medicine.");
+        setMedicineError(
+          data.message ||
+            "No verified clinical details were returned for this medicine."
+        );
       }
-    } catch {
+    } catch (error) {
       setSelectedMedicine({
         name,
-        description: "Could not load details. Check that the backend is running.",
+        matchedIngredient: "",
+        description:
+          error instanceof Error
+            ? error.message
+            : "Could not load medicine details.",
         uses: [],
         warnings: [],
         sideEffects: [],
@@ -254,7 +299,8 @@ export default function App() {
         genericNames: [],
         manufacturer: [],
         sources: [],
-        notice: "Do not use unavailable information to make treatment decisions.",
+        notice:
+          "Do not use unavailable information to make treatment decisions.",
       });
     }
   }
@@ -286,10 +332,13 @@ export default function App() {
       const formData = new FormData();
       formData.append("file", file);
 
-      const response = await fetch(`${API_BASE}/api/read-prescription`, {
-        method: "POST",
-        body: formData,
-      });
+      const response = await fetch(
+        `${API_BASE}/api/read-prescription`,
+        {
+          method: "POST",
+          body: formData,
+        }
+      );
 
       const data = await response.json();
 
@@ -318,8 +367,8 @@ export default function App() {
     } catch (error) {
       setMessage(
         error instanceof Error
-          ? `${error.message}\n\nCheck that the MediMitra backend is running.`
-          : "Could not connect to the MediMitra backend."
+          ? `${error.message}\n\nThe online prescription endpoint may not be deployed yet.`
+          : "Could not connect to the prescription service."
       );
     } finally {
       setLoading(false);
@@ -369,6 +418,7 @@ export default function App() {
               placeholder="Enter medicine name..."
               aria-label="Medicine name"
             />
+
             <button
               type="button"
               onClick={() => void searchMedicine()}
@@ -379,7 +429,9 @@ export default function App() {
           </div>
 
           {medicineError && (
-            <p role="status" className="medicine-error">{medicineError}</p>
+            <p role="status" className="medicine-error">
+              {medicineError}
+            </p>
           )}
 
           {medicineResults.length > 0 && (
@@ -407,33 +459,57 @@ export default function App() {
               <h4>{selectedMedicine.name}</h4>
 
               {selectedMedicine.matchedIngredient && (
-                <p><strong>Matched ingredient:</strong> {selectedMedicine.matchedIngredient}</p>
+                <p>
+                  <strong>Matched ingredient:</strong>{" "}
+                  {selectedMedicine.matchedIngredient}
+                </p>
               )}
 
-              <p><strong>Database information:</strong> {selectedMedicine.description}</p>
+              <p>
+                <strong>Database information:</strong>{" "}
+                {selectedMedicine.description}
+              </p>
 
-              {([
-                ["Uses", selectedMedicine.uses],
-                ["Warnings", selectedMedicine.warnings],
-                ["Side effects", selectedMedicine.sideEffects],
-                ["Dosage information", selectedMedicine.dosageInformation],
-              ] as [string, string[]][]).map(([heading, items]) => (
+              {(
+                [
+                  ["Uses", selectedMedicine.uses],
+                  ["Warnings", selectedMedicine.warnings],
+                  ["Side effects", selectedMedicine.sideEffects],
+                  ["Dosage information", selectedMedicine.dosageInformation],
+                ] as [string, string[]][]
+              ).map(([heading, items]) => (
                 <div key={heading}>
                   <h4>{heading}</h4>
-                  {items.length
-                    ? items.map((item, i) => <p key={i}>{item}</p>)
-                    : <p>No information returned by the connected source. This does not mean there are no risks.</p>}
+                  {items.length ? (
+                    items.map((item, i) => <p key={i}>{item}</p>)
+                  ) : (
+                    <p>
+                      No information returned by the connected source. This
+                      does not mean there are no risks.
+                    </p>
+                  )}
                 </div>
               ))}
 
               {selectedMedicine.brandNames.length > 0 && (
-                <p><strong>Brand names:</strong> {selectedMedicine.brandNames.join(", ")}</p>
+                <p>
+                  <strong>Brand names:</strong>{" "}
+                  {selectedMedicine.brandNames.join(", ")}
+                </p>
               )}
+
               {selectedMedicine.genericNames.length > 0 && (
-                <p><strong>Generic names:</strong> {selectedMedicine.genericNames.join(", ")}</p>
+                <p>
+                  <strong>Generic names:</strong>{" "}
+                  {selectedMedicine.genericNames.join(", ")}
+                </p>
               )}
+
               {selectedMedicine.manufacturer.length > 0 && (
-                <p><strong>Manufacturer:</strong> {selectedMedicine.manufacturer.join(", ")}</p>
+                <p>
+                  <strong>Manufacturer:</strong>{" "}
+                  {selectedMedicine.manufacturer.join(", ")}
+                </p>
               )}
 
               {selectedMedicine.sources.length > 0 && (
@@ -442,7 +518,11 @@ export default function App() {
                   <ul>
                     {selectedMedicine.sources.map((source) => (
                       <li key={source.url}>
-                        <a href={source.url} target="_blank" rel="noreferrer">
+                        <a
+                          href={source.url}
+                          target="_blank"
+                          rel="noreferrer"
+                        >
                           {source.name}
                         </a>
                       </li>
@@ -452,7 +532,11 @@ export default function App() {
               )}
 
               <p className="disclaimer">{selectedMedicine.notice}</p>
-              <button type="button" onClick={() => setSelectedMedicine(null)}>
+
+              <button
+                type="button"
+                onClick={() => setSelectedMedicine(null)}
+              >
                 Close details
               </button>
             </section>
@@ -471,6 +555,7 @@ export default function App() {
         />
 
         <h2>{t.prescription}</h2>
+
         <label className="upload">
           <span className="upload-icon">↑</span>
           <span>{file ? file.name : t.upload}</span>
@@ -496,7 +581,10 @@ export default function App() {
           <div
             className="result"
             role="status"
-            style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}
+            style={{
+              whiteSpace: "pre-wrap",
+              overflowWrap: "anywhere",
+            }}
           >
             {message}
           </div>
